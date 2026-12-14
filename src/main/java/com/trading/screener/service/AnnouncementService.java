@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.trading.screener.entity.StockData;
 import com.trading.screener.repository.StockDataRepository;
 import com.trading.screener.repository.AnnouncementSummaryRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
@@ -23,11 +25,13 @@ import java.util.stream.Collectors;
 @Service
 public class AnnouncementService {
 
+    private static final Logger log = LoggerFactory.getLogger(AnnouncementService.class);
+
     @Autowired
     private StockDataRepository stockDataRepository;
 
     @Autowired
-    private AnnouncementSummaryRepository summaryRepository; 
+    private AnnouncementSummaryRepository summaryRepository;
 
     @Autowired
     private KafkaTemplate<String, String> kafkaTemplate;
@@ -41,16 +45,18 @@ public class AnnouncementService {
     private final RestTemplate restTemplate = new RestTemplate();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static final int CHUNK_SIZE = 6000;
-    
+
     // REPLACED AtomicInteger with an array to track loads for Partitions 0, 1, and 2
     private final AtomicIntegerArray partitionLoads = new AtomicIntegerArray(3);
 
     public void processAnnouncements(String fileName, String fromDate, String toDate) {
         List<StockData> stocks = stockDataRepository.findByUploadedFileName(fileName);
-        
+
         if (stocks.isEmpty()) {
             throw new RuntimeException("No records found for file: " + fileName);
         }
+
+        log.info("Processing announcements for file {} ({} stocks, {} to {})", fileName, stocks.size(), fromDate, toDate);
 
         HttpHeaders htmlHeaders = new HttpHeaders();
         htmlHeaders.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
@@ -66,7 +72,7 @@ public class AnnouncementService {
         try {
             ResponseEntity<String> initialResponse = restTemplate.exchange("https://www.nseindia.com", HttpMethod.GET, new HttpEntity<>(htmlHeaders), String.class);
             List<String> setCookies = initialResponse.getHeaders().get(HttpHeaders.SET_COOKIE);
-            
+
             if (setCookies != null && !setCookies.isEmpty()) {
                 String cookieHeaderStr = setCookies.stream()
                         .map(cookie -> cookie.split(";")[0])
@@ -75,7 +81,7 @@ public class AnnouncementService {
             }
             Thread.sleep(1000);
         } catch (Exception e) {
-            System.out.println("Failed to initialize NSE session: " + e.getMessage());
+            log.warn("Failed to initialize NSE session: {}", e.getMessage());
         }
 
         for (StockData stock : stocks) {
@@ -91,43 +97,45 @@ public class AnnouncementService {
 
                 if (root.isArray()) {
                     for (JsonNode announcement : root) {
-                        
+
                         // 1. DYNAMIC KEYWORD FILTER CHECK
                         String description = announcement.path("desc").asText("").toLowerCase();
                         boolean shouldSkip = false;
-                        
+
                         if (ignorePhrases != null) {
                             for (String phrase : ignorePhrases) {
                                 if (!phrase.trim().isEmpty() && description.contains(phrase.trim().toLowerCase())) {
-                                    System.out.println(" SKIPPING ANNOUNCEMENT: " + symbol + " | Matched filter: '" + phrase.trim() + "'");
+                                    log.info("SKIPPING ANNOUNCEMENT: {} | Matched filter: '{}'", symbol, phrase.trim());
                                     shouldSkip = true;
                                     break;
                                 }
                             }
                         }
-                        
+
                         if (shouldSkip) {
                             continue; // Move to the next announcement
                         }
 
                         String attachmentUrl = announcement.path("attchmntFile").asText(null);
-                        
+
                         if (attachmentUrl != null && attachmentUrl.startsWith("http")) {
-                            
+
                             // 2. IDEMPOTENCY CHECK
                             if (summaryRepository.existsByDocumentId(attachmentUrl)) {
-                                System.out.println(" SKIPPING DOWNLOAD: " + symbol + " | Already completely processed in DB -> " + attachmentUrl);
-                                continue; 
+                                log.info("SKIPPING DOWNLOAD: {} | Already completely processed in DB -> {}", symbol, attachmentUrl);
+                                continue;
                             }
-                            
+
                             processAndPublishAttachment(symbol, attachmentUrl, apiHeaders);
                         }
                     }
                 }
             } catch (Exception e) {
-                System.out.println("Failed to fetch announcements for " + symbol + ": " + e.getMessage());
+                log.error("Failed to fetch announcements for {}: {}", symbol, e.getMessage(), e);
             }
         }
+
+        log.info("Finished processing announcements for file {}", fileName);
     }
 
     private void processAndPublishAttachment(String symbol, String pdfUrl, HttpHeaders nseHeaders) {
@@ -136,7 +144,10 @@ public class AnnouncementService {
             ResponseEntity<byte[]> pdfResponse = restTemplate.exchange(request, byte[].class);
             byte[] pdfBytes = pdfResponse.getBody();
 
-            if (pdfBytes == null || pdfBytes.length == 0) return;
+            if (pdfBytes == null || pdfBytes.length == 0) {
+                log.warn("Empty PDF received for {} from {}", symbol, pdfUrl);
+                return;
+            }
 
             HttpHeaders pythonHeaders = new HttpHeaders();
             pythonHeaders.setContentType(MediaType.MULTIPART_FORM_DATA);
@@ -152,42 +163,45 @@ public class AnnouncementService {
             body.add("file", pdfResource);
 
             HttpEntity<MultiValueMap<String, Object>> requestEntity = new HttpEntity<>(body, pythonHeaders);
-            
+
             ResponseEntity<String> pythonResponse = restTemplate.postForEntity(
-                    "http://pdf-md-service:8085/convert", 
-                    requestEntity, 
+                    "http://pdf-md-service:8085/convert",
+                    requestEntity,
                     String.class
             );
 
             if (!pythonResponse.getStatusCode().is2xxSuccessful() || pythonResponse.getBody() == null) {
-                System.out.println("Failed to convert PDF to Markdown for " + symbol);
+                log.warn("Failed to convert PDF to Markdown for {} (HTTP {})", symbol, pythonResponse.getStatusCode());
                 return;
             }
 
             JsonNode node = objectMapper.readTree(pythonResponse.getBody());
             String fullText = node.path("markdown").asText();
 
-            if (fullText == null || fullText.trim().isEmpty()) return;
+            if (fullText == null || fullText.trim().isEmpty()) {
+                log.warn("No text extracted from PDF for {} ({})", symbol, pdfUrl);
+                return;
+            }
 
             // ==========================================
             // NEW ROUTING LOGIC (LEAST LOADED PARTITION)
             // ==========================================
             int totalChunks = (int) Math.ceil((double) fullText.length() / CHUNK_SIZE);
-            
+
             // Get the partition with the fewest assigned chunks
             int targetPartition = getLeastLoadedPartition();
-            
+
             // Add this PDF's chunks to that partition's total count
             partitionLoads.addAndGet(targetPartition, totalChunks);
-            
+
             int currentChunk = 1;
 
-            System.out.println(" Route File [" + symbol + "] (" + totalChunks + " chunks) -> Partition " + targetPartition);
+            log.info("Route File [{}] ({} chunks) -> Partition {}", symbol, totalChunks, targetPartition);
 
             for (int i = 0; i < fullText.length(); i += CHUNK_SIZE) {
                 int end = Math.min(fullText.length(), i + CHUNK_SIZE);
                 String chunkText = fullText.substring(i, end);
-                
+
                 var jsonPayload = objectMapper.createObjectNode();
                 jsonPayload.put("symbol", symbol);
                 jsonPayload.put("documentId", pdfUrl);
@@ -195,26 +209,26 @@ public class AnnouncementService {
                 jsonPayload.put("totalChunks", totalChunks);
                 jsonPayload.put("partition", targetPartition);
                 jsonPayload.put("text", chunkText);
-                
+
                 String messageString = jsonPayload.toString();
                 final int chunkNum = currentChunk;
 
                 kafkaTemplate.send(kafkaTopic, targetPartition, symbol, messageString).whenComplete((result, ex) -> {
                     if (ex == null) {
-                        System.out.println(" Published chunk " + chunkNum + "/" + totalChunks 
-                                + " for " + symbol 
-                                + " to [Partition " + result.getRecordMetadata().partition() 
-                                + ", Offset " + result.getRecordMetadata().offset() + "]");
+                        log.info("Published chunk {}/{} for {} to [Partition {}, Offset {}]",
+                                chunkNum, totalChunks, symbol,
+                                result.getRecordMetadata().partition(),
+                                result.getRecordMetadata().offset());
                     } else {
-                        System.out.println(" Failed chunk " + chunkNum + " for " + symbol + ": " + ex.getMessage());
+                        log.error("Failed chunk {} for {}: {}", chunkNum, symbol, ex.getMessage(), ex);
                     }
                 });
-                
+
                 currentChunk++;
             }
-            
+
         } catch (Exception e) {
-            System.out.println("Failed to process attachment " + pdfUrl + ": " + e.getMessage());
+            log.error("Failed to process attachment {}: {}", pdfUrl, e.getMessage(), e);
         }
     }
 
