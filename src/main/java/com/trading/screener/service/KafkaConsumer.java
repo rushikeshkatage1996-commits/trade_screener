@@ -33,7 +33,7 @@ public class KafkaConsumer {
     @Autowired
     private AnnouncementSummaryRepository summaryRepository;
 
-    @Value("${ollama.model:deepseek-coder-v2}")
+    @Value("${ollama.model:gemma4:12b}")
     private String aiModel;
     
     @Value("${ollama.temperature:0.7}")
