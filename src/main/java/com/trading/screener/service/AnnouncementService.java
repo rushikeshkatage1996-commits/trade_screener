@@ -46,8 +46,8 @@ public class AnnouncementService {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static final int CHUNK_SIZE = 6000;
 
-    // REPLACED AtomicInteger with an array to track loads for Partitions 0, 1, and 2
-    private final AtomicIntegerArray partitionLoads = new AtomicIntegerArray(3);
+    // Tracks chunk loads for Partitions 0, 1, 2, and 3 (must match the topic's partition count)
+    private final AtomicIntegerArray partitionLoads = new AtomicIntegerArray(4);
 
     public void processAnnouncements(String fileName, String fromDate, String toDate) {
         List<StockData> stocks = stockDataRepository.findByUploadedFileName(fileName);
@@ -233,7 +233,7 @@ public class AnnouncementService {
     }
 
     /**
-     * Finds the partition (0, 1, or 2) that currently has the fewest chunks assigned to it.
+     * Finds the partition (0-3) that currently has the fewest chunks assigned to it.
      */
     private int getLeastLoadedPartition() {
         int minLoad = Integer.MAX_VALUE;

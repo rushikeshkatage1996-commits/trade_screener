@@ -72,7 +72,7 @@ public class KafkaConsumer {
         topics = "${kafka.topic.pdf-chunks}",
         groupId = "ollama-processor-group",
         containerFactory = "kafkaListenerContainerFactory",
-        concurrency = "3"
+        concurrency = "4"
     )
     public void consume(String message,
                         @Header(KafkaHeaders.RECEIVED_PARTITION) int partition) {
