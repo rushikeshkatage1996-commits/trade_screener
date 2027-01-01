@@ -1,0 +1,65 @@
+# Example Deployment for trade_screener.
+# Adjust the image, namespace, replicas and resources to match your cluster.
+# This assumes MySQL (mysql-server), Kafka (kafka-broker) and the
+# PDF-to-Markdown service (pdf-md-service) are reachable by those DNS names,
+# for example as Services in the same namespace.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trade-screener
+  labels:
+    app: trade-screener
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: trade-screener
+  template:
+    metadata:
+      labels:
+        app: trade-screener
+    spec:
+      containers:
+        - name: trade-screener
+          image: screener_image:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8081
+          envFrom:
+            - configMapRef:
+                name: trade-screener-config
+            - secretRef:
+                name: trade-screener-secrets
+          readinessProbe:
+            httpGet:
+              path: /test/hello
+              port: 8081
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /test/hello
+              port: 8081
+            initialDelaySeconds: 40
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: trade-screener
+  labels:
+    app: trade-screener
+spec:
+  selector:
+    app: trade-screener
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081

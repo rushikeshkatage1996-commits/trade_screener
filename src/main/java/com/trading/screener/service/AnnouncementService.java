@@ -39,6 +39,9 @@ public class AnnouncementService {
     @Value("${kafka.topic.pdf-chunks}")
     private String kafkaTopic;
 
+    @Value("${pdf-md-service.url:http://pdf-md-service:8085/convert}")
+    private String pdfMdServiceUrl;
+
     @Value("${screener.ignore.phrases:Copy of Newspaper Publication,Spurt in Volume}")
     private List<String> ignorePhrases;
 
@@ -165,7 +168,7 @@ public class AnnouncementService {
             HttpEntity<MultiValueMap<String, Object>> requestEntity = new HttpEntity<>(body, pythonHeaders);
 
             ResponseEntity<String> pythonResponse = restTemplate.postForEntity(
-                    "http://pdf-md-service:8085/convert",
+                    pdfMdServiceUrl,
                     requestEntity,
                     String.class
             );

@@ -1,0 +1,15 @@
+# Non-secret configuration for trade_screener.
+# Adjust the values to match your cluster, then apply with:
+#   kubectl apply -f k8s/configmap.yaml -n <your-namespace>
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trade-screener-config
+data:
+  DB_URL: "jdbc:mysql://mysql-server:3306/trading_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true"
+  DB_USERNAME: "root"
+  KAFKA_BOOTSTRAP_SERVERS: "kafka-broker:9092"
+  PDF_MD_SERVICE_URL: "http://pdf-md-service:8085/convert"
+  # Comma-separated list of Ollama base URLs, for example:
+  # OLLAMA_URLS: "https://ollama-1.example.com,https://ollama-2.example.com"
+  OLLAMA_URLS: "http://localhost:11434"

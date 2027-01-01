@@ -1,0 +1,16 @@
+# Build output
+target/
+
+# Logs
+logs/
+*.log
+
+# Local environment / secrets - never commit real values
+.env
+*.local.properties
+k8s/secret.yaml
+
+# IDE
+.idea/
+*.iml
+.vscode/

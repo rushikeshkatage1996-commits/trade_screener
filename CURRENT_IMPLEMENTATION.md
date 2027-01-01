@@ -227,18 +227,18 @@ There are no foreign keys or JPA relationships between the two tables; they are 
 |---|---|
 | `spring.application.name` | `screener` |
 | `server.port` | `8081` |
-| `spring.datasource.url` | MySQL at `mysql-server:3306/trading_db`, `createDatabaseIfNotExist=true`, SSL disabled |
-| `spring.datasource.username` / `password` | Set directly in the properties file (see §11) |
+| `spring.datasource.url` | From `DB_URL` env var; default MySQL at `mysql-server:3306/trading_db`, `createDatabaseIfNotExist=true`, SSL disabled |
+| `spring.datasource.username` / `password` | From `DB_USERNAME` (default `root`) and `DB_PASSWORD` (required, no default) env vars; on Kubernetes these come from a ConfigMap/Secret (see `k8s/`) |
 | `spring.jpa.hibernate.ddl-auto` | `update` |
 | `spring.jpa.show-sql` | `true`, with formatted SQL |
 | `spring.servlet.multipart.max-file-size` / `max-request-size` | `10MB` |
-| `spring.kafka.bootstrap-servers` | `kafka-broker:9092` |
+| `spring.kafka.bootstrap-servers` | From `KAFKA_BOOTSTRAP_SERVERS` env var; default `kafka-broker:9092` |
 | `kafka.topic.pdf-chunks` | `stock-pdf-chunks` |
 | `spring.kafka.consumer.max-poll-records` | `5` |
 | `spring.kafka.consumer.properties.max.poll.interval.ms` | `900000` |
 | `ollama.model` | `gemma4:12b` |
 | `ollama.temperature` / `top-k` / `top-p` | `0.7` / `40` / `0.95` |
-| `ollama.urls` | Comma-separated list of Ollama base URLs (ngrok tunnels) |
+| `ollama.urls` | From `OLLAMA_URLS` env var; comma-separated list of Ollama base URLs |
 | `screener.ignore.phrases` | `Copy of Newspaper Publication,Spurt in Volume` |
 | `logging.file.name` | `logs/screener.log`, daily rolling, 10 MB per file, 30 days retained |
 
@@ -253,11 +253,11 @@ Hostnames `mysql-server`, `kafka-broker` and `pdf-md-service` assume the app run
 ## 11. Known limitations and gaps in the current implementation
 
 - **No security:** no authentication/authorisation; CORS allows all origins (`*`).
-- **Secrets in source:** the MySQL password and the Ollama tunnel URLs are committed in `application.properties`. These should move to environment variables or a secrets manager, and the password should be rotated since the repository is public.
+- **Previously committed secret:** a MySQL password was committed in `application.properties` in this public repository. Configuration now comes from environment variables (Kubernetes Secret/ConfigMap, see `k8s/`), but the exposed password must still be rotated because it remains in Git history.
 - **Synchronous announcement processing:** `POST /screener/process-announcements` blocks until all downloads/conversions/publishes finish; there is no async execution, job status, or progress reporting.
 - **Memory-only chunk assembly:** partial documents are lost on restart; there is no persistence of individual chunk summaries, no timeout/cleanup for documents that never complete, and duplicate chunk deliveries simply overwrite map entries.
 - **No delivery guarantees configured:** no producer acknowledgement/idempotence settings, no consumer error handler, retry, or dead-letter topic; consumer exceptions are swallowed after logging.
-- **Hardcoded topology assumptions:** exactly 4 Kafka partitions, partition-to-Ollama pinning, and a hardcoded PDF service URL (`http://pdf-md-service:8085/convert`).
+- **Hardcoded topology assumptions:** exactly 4 Kafka partitions and partition-to-Ollama pinning. (The PDF service URL is configurable via `PDF_MD_SERVICE_URL`.)
 - **Excel format assumptions:** fixed column positions, first sheet only, reading stops at the first blank first-column cell, and duplicate detection is by filename only.
 - **Unused code:** `SummaryRetrievalService` (find summaries by symbols from an uploaded Excel file) is implemented but not exposed by any controller. `ScreenerController` also has an unused `summaryRepository` field and several unused imports.
 - **Original text discarded:** the consumer rebuilds the full original document text but never stores or returns it.
